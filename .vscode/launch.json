@@ -45,9 +45,9 @@
             "pipeTransport":
             {
                 "pipeCwd": "${workspaceFolder}",
-                "pipeProgram": "/usr/bin/bash",
+                "pipeProgram": "powershell",
                 "pipeArgs": ["-c"],
-                "debuggerPath": "/usr/bin/netcoredbg"
+                "debuggerPath": "netcoredbg"
             }
         }
     ]
