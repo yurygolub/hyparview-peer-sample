@@ -1,5 +1,4 @@
-﻿using System.Reflection;
-using System.Security.Cryptography.X509Certificates;
+﻿using System.Net;
 using System.Text;
 using DotNext.Net;
 using DotNext.Net.Cluster.Discovery.HyParView;
@@ -24,8 +23,6 @@ internal class Program
         int port;
         int? contactNodePort = null;
 
-        //args = new string[] { "1234" };
-
         switch (args.Length)
         {
             default:
@@ -49,19 +46,21 @@ internal class Program
             {"activeViewCapacity", "3"},
             {"passiveViewCapacity", "6"},
             {"requestTimeout", "00:00:30"},
-            {"localNode", $"https://localhost:{port}/"}
+            {"localNode", $"http://localhost:{port}/"}
         };
 
         if (contactNodePort.HasValue)
-            configuration.Add("contactNode", $"https://localhost:{contactNodePort.GetValueOrDefault()}");
+        {
+            configuration.Add("contactNode", $"http://localhost:{contactNodePort.GetValueOrDefault()}");
+        }
 
-        var builder = WebApplication.CreateSlimBuilder();
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
         builder.Configuration.AddInMemoryCollection(configuration);
 
         // web server
         builder.WebHost.ConfigureKestrel(options =>
         {
-            options.ListenLocalhost(port, static listener => listener.UseHttps(LoadCertificate()));
+            options.ListenLocalhost(port);
         });
 
         // services
@@ -74,7 +73,7 @@ internal class Program
         builder.Logging.AddConsole().SetMinimumLevel(LogLevel.Information);
         builder.JoinMesh();
 
-        await using var app = builder.Build();
+        await using WebApplication app = builder.Build();
 
         // endpoints
         app.UseHyParViewProtocolHandler().UseRouting().UseEndpoints(static endpoints =>
@@ -87,30 +86,23 @@ internal class Program
         await app.RunAsync();
     }
 
-    static X509Certificate2 LoadCertificate()
-    {
-        using var rawCertificate = Assembly.GetCallingAssembly().GetManifestResourceStream(typeof(Program), "node.pfx");
-        using var ms = new MemoryStream(1024);
-        rawCertificate?.CopyTo(ms);
-        ms.Seek(0, SeekOrigin.Begin);
-        return new X509Certificate2(ms.ToArray(), "1234");
-    }
-
     static (Uri, RumorTimestamp) PrepareMessageId(IServiceProvider sp)
     {
-        var config = sp.GetRequiredService<IOptions<HttpPeerConfiguration>>().Value;
-        var manager = sp.GetRequiredService<RumorSpreadingManager>();
+        HttpPeerConfiguration config = sp.GetRequiredService<IOptions<HttpPeerConfiguration>>().Value;
+        RumorSpreadingManager manager = sp.GetRequiredService<RumorSpreadingManager>();
         return (config.LocalNode!, manager.Tick());
     }
 
     static Task BroadcastAsync(HttpContext context)
     {
-        var senderAddress = RumorSender.ParseSenderAddress(context.Request);
-        var senderId = RumorSender.ParseRumorId(context.Request);
+        Uri senderAddress = RumorSender.ParseSenderAddress(context.Request);
+        RumorTimestamp senderId = RumorSender.ParseRumorId(context.Request);
 
-        var spreadingManager = context.RequestServices.GetRequiredService<RumorSpreadingManager>();
+        RumorSpreadingManager spreadingManager = context.RequestServices.GetRequiredService<RumorSpreadingManager>();
         if (!spreadingManager.CheckOrder(new UriEndPoint(senderAddress), senderId))
+        {
             return Task.CompletedTask;
+        }
 
         Console.WriteLine($"Spreading rumor from {senderAddress} with sequence number = {senderId}");
 
@@ -122,7 +114,7 @@ internal class Program
 
     static Task SendRumourAsync(HttpContext context)
     {
-        var (sender, id) = PrepareMessageId(context.RequestServices);
+        (Uri sender, RumorTimestamp id) = PrepareMessageId(context.RequestServices);
 
         return context.RequestServices
             .GetRequiredService<PeerController>()
@@ -132,11 +124,13 @@ internal class Program
 
     static Task PrintNeighborsAsync(HttpContext context)
     {
-        var mesh = context.RequestServices.GetRequiredService<IPeerMesh<HttpPeerClient>>();
+        IPeerMesh<HttpPeerClient> mesh = context.RequestServices.GetRequiredService<IPeerMesh<HttpPeerClient>>();
         var sb = new StringBuilder();
 
-        foreach (var peer in mesh.Peers)
+        foreach (EndPoint peer in mesh.Peers)
+        {
             sb.AppendLine(peer.ToString());
+        }
 
         return context.Response.WriteAsync(sb.ToString(), context.RequestAborted);
     }
